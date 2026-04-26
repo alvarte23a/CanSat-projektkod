@@ -1,0 +1,88 @@
+#include <TinyGPSPlus.h>
+#include <SoftwareSerial.h>
+#include <SPI.h>
+#include <RH_RF69.h>
+#include <Wire.h>
+#include <Adafruit_BMP085.h>
+
+#define RF69_FREQ 868.0 
+#define RFM69_CS 1
+#define RFM69_INT 24
+#define RFM69_RST 25
+
+TinyGPSPlus gps;
+SoftwareSerial ss(12, 11); 
+RH_RF69 rf69(RFM69_CS, RFM69_INT);
+Adafruit_BMP085 bmp;
+
+void setup() {
+  Serial.begin(115200);
+  ss.begin(9600);
+
+  pinMode(RFM69_RST, OUTPUT);
+  digitalWrite(RFM69_RST, LOW);
+
+  if (!bmp.begin()) {
+    Serial.println("BMP sensorfel!");
+    while (1);
+  }
+
+  // Radio reset
+  digitalWrite(RFM69_RST, HIGH); delay(10);
+  digitalWrite(RFM69_RST, LOW);  delay(10);
+
+  if (!rf69.init()) {
+    Serial.println("Radio init fail!");
+    while (1);
+  }
+
+  rf69.setFrequency(RF69_FREQ);
+  rf69.setTxPower(20, true);
+
+  uint8_t key[] = {
+    0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,
+    0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08
+  };
+  rf69.setEncryptionKey(key);
+
+  Serial.println("System startat...");
+}
+
+void loop() {
+  // Läs GPS-data kontinuerligt
+  unsigned long start = millis();
+  while (millis() - start < 1000) {
+    while (ss.available()) {
+      gps.encode(ss.read());
+    }
+  }
+
+  float lat = 0;
+  float lng = 0;
+
+  if (gps.location.isValid()) {
+    lat = gps.location.lat();
+    lng = gps.location.lng();
+    Serial.println("GPS FIX OK");
+  } else {
+    Serial.println("Ingen GPS-fix än...");
+  }
+
+  float temp = bmp.readTemperature();
+  float pressure = bmp.readPressure() / 100.0;
+
+  // Skapa payload
+  char payload[80];
+  snprintf(payload, sizeof(payload),
+    "L:%.6f O:%.6f T:%.1f P:%.0f",
+    lat, lng, temp, pressure
+  );
+
+  // Debug i Serial
+  Serial.print("Skickar: ");
+  Serial.println(payload);
+
+  // Skicka via radio
+  rf69.send((uint8_t*)payload, strlen(payload));
+  rf69.waitPacketSent();
+}
